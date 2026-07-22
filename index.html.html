@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Germ Royale</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background: #000;
+  }
+  canvas {
+    display: block;
+  }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.0/p5.min.js"></script>
+</head>
+<body>
+<script>
+
+// ---------- Game constants ----------
+// The petri dish (the "map") is deliberately much bigger than any screen,
+// so the camera still has to pan around to see all of it, even in full screen.
+const WORLD_WIDTH = 3500;
+const WORLD_HEIGHT = 3500;
+
+const numSpecks = 3000;
+const numGerms = 40;
+
+let numSpecksEaten = 0;
+let ready = false;
+let shots = 0;
+
+let specks = [];
+let germs = [];
+let germTimes = [];
+
+let maxSizeData = 1;
+let sptData = 0;
+let maxKillsData = 0;
+let totalSpecksEatenData = 0;
+
+let amo, dish;
+let gameOver = false;
+let finalStats = { maxSize: 1, kills: 0, specksEaten: 0 };
+
+// Restart button geometry, computed each frame relative to canvas size
+function restartButtonBounds() {
+  const w = 220;
+  const h = 60;
+  const x = width / 2 - w / 2;
+  const y = height / 2 + 90;
+  return { x, y, w, h };
+}
+
+// ---------- Classes ----------
+
+class Speck {
+  constructor() {
+    this.x = random(WORLD_WIDTH);
+    this.y = random(WORLD_HEIGHT);
+    this.col = color(random(255), random(255), random(255));
+    this.moveX = 0;
+    this.moveY = 0;
+  }
+  display() {
+    fill(this.col);
+    noStroke();
+    ellipse(this.x + this.moveX, this.y + this.moveY, 5, 5);
+  }
+  move() {
+    this.moveX = dish.moveX;
+    this.moveY = dish.moveY;
+  }
+}
+
+class Germ {
+  constructor(time) {
+    this.x = random(200, WORLD_WIDTH);
+    this.y = random(200, WORLD_HEIGHT);
+    this.w = 20;
+    this.vx = random() < 0.5 ? -5 : 5;
+    this.vy = random() < 0.5 ? -5 : 5;
+    this.moveX = 0;
+    this.moveY = 0;
+    this.spawnTime = time;
+    this.active = false;
+    this.col = color(0);
+  }
+  activate(currentTime) {
+    if (this.spawnTime + 3000 < currentTime) {
+      this.active = true;
+      this.col = color(255, 0, 0);
+    }
+  }
+  display() {
+    this.moveX = dish.moveX;
+    this.moveY = dish.moveY;
+    stroke(0);
+    strokeWeight(5);
+    fill(this.col);
+    ellipse(this.x + this.moveX, this.y + this.moveY, this.w, this.w);
+  }
+  move() {
+    this.x += this.vx;
+    this.y += this.vy;
+    // bounce off top
+    if (this.y + this.moveY < dish.y) this.vy *= -1;
+    // bounce off bottom
+    if (this.y + this.moveY > dish.y + dish.yRange) this.vy *= -1;
+    // bounce off sides
+    if (this.x + this.moveX < dish.x + dish.xRange) this.vx *= -1;
+    if (this.x + this.moveX > dish.x) this.vx *= -1;
+  }
+}
+
+class Petri {
+  constructor(xRange, yRange) {
+    this.x = 0;
+    this.y = 0;
+    this.movingUp = false;
+    this.movingDown = false;
+    this.movingLeft = false;
+    this.movingRight = false;
+    this.moveX = 0;
+    this.moveY = 0;
+    this.xRange = xRange;
+    this.yRange = yRange;
+  }
+  display() {
+    stroke(0, 0, 255);
+    strokeWeight(55);
+    fill(215, 210, 250);
+    rect(this.x, this.y, this.xRange, this.yRange);
+  }
+  move() {
+    if (this.movingUp) {
+      if ((amo.y + amo.radius) < this.y + this.yRange) {
+        this.y -= 5;
+        this.moveY -= 5;
+      }
+    }
+    if (this.movingDown) {
+      if ((amo.y - amo.radius) > this.y) {
+        this.y += 5;
+        this.moveY += 5;
+      }
+    }
+    if (this.movingLeft) {
+      if ((amo.x - amo.radius) > this.x) {
+        this.x += 5;
+        this.moveX += 5;
+      }
+    }
+    if (this.movingRight) {
+      if ((amo.x + amo.radius) < this.x + this.xRange) {
+        this.x -= 5;
+        this.moveX -= 5;
+      }
+    }
+  }
+}
+
+class Amoeba {
+  constructor(majorWidth) {
+    this.x = 50;
+    this.y = 50;
+    this.majorWidth = majorWidth;
+    this.outerWidth = majorWidth * 1.5;
+    this.radius = this.outerWidth / 2;
+    this.vx = 0;
+    this.vy = 0;
+    this.inertia = 0.6;
+    this.blobs = 5;
+    this.blobWidth = majorWidth / 4;
+    this.wave = 0;
+    this.lastmx = 0;
+    this.lastmy = 0;
+    this.miss = true;
+    this.size = 1;
+    this.maxSize = 1;
+    this.shooting = false;
+    this.px = 0;
+    this.py = 0;
+    this.pvx = 0;
+    this.pvy = 0;
+  }
+  display() {
+    stroke(192, 252, 208);
+    strokeWeight(5);
+    fill(230, 252, 236);
+    ellipse(this.x, this.y, this.outerWidth, this.outerWidth);
+    noStroke();
+    fill(192, 252, 235);
+    ellipse(this.x, this.y, this.majorWidth, this.majorWidth);
+
+    let angle = radians(360 / this.blobs);
+    for (let i = 0; i < this.blobs; i++) {
+      let step = i * angle;
+      let x = this.x + (this.majorWidth / 2) * cos(step);
+      let y = this.y + (this.majorWidth / 2) * sin(step) + (sin(step + this.wave) * 5);
+      ellipse(x, y, this.majorWidth / 2, this.majorWidth / 2);
+    }
+    this.wave += 0.1;
+  }
+  move(mx, my) {
+    let dx, dy;
+    if ((mx > dish.x && mx < dish.x + dish.xRange) &&
+        (my > dish.y && my < dish.y + dish.yRange)) {
+      dx = mx - this.x;
+      dy = my - this.y;
+      this.lastmx = mx;
+      this.lastmy = my;
+    } else {
+      dx = this.lastmx - this.x;
+      dy = this.lastmy - this.y;
+    }
+    this.vx += dx * 0.1;
+    this.vy += dy * 0.1;
+    this.x += this.vx;
+    this.y += this.vy;
+    this.vx *= this.inertia;
+    this.vy *= this.inertia;
+  }
+  eatSpeck(speck) {
+    let sx = speck.x + speck.moveX;
+    let sy = speck.y + speck.moveY;
+    if ((sx > this.x - this.radius / 2 && sx < this.x + this.radius / 2) &&
+        (sy > this.y - this.radius / 2 && sy < this.y + this.radius / 2)) {
+      this.majorWidth *= 1.001;
+      this.outerWidth *= 1.001;
+      this.radius *= 1.001;
+      this.size *= 1.001;
+      return true;
+    }
+    return false;
+  }
+  germCollide(germ) {
+    let gx = germ.x + germ.moveX;
+    let gy = germ.y + germ.moveY;
+    if ((gx > this.x - this.radius / 2 && gx < this.x + this.radius / 2) &&
+        (gy > this.y - this.radius / 2 && gy < this.y + this.radius / 2)) {
+      this.majorWidth *= 0.8;
+      this.outerWidth *= 0.8;
+      this.radius *= 0.8;
+      this.size *= 0.8;
+    }
+  }
+  aim(mx, my) {
+    this.px = this.x;
+    this.py = this.y;
+    let pdx = mx - this.x;
+    let pdy = my - this.y;
+    // (equivalent to the original px/py velocity, simplified to avoid a
+    // divide-by-zero if you click exactly on the amoeba's center)
+    this.pvx = pdx;
+    this.pvy = pdy;
+    this.shooting = true;
+  }
+  shoot() {
+    if (this.shooting) {
+      this.px += this.pvx;
+      this.py += this.pvy;
+      ellipse(this.px, this.py, 25, 25);
+    }
+  }
+  germHit(germ) {
+    let gx = germ.x + germ.moveX;
+    let gy = germ.y + germ.moveY;
+    if ((gx > this.px - 12.5 && gx < this.px + 12.5) &&
+        (gy > this.py - 12.5 && gy < this.py + 12.5)) {
+      this.majorWidth *= 1.1;
+      this.outerWidth *= 1.1;
+      this.radius *= 1.1;
+      this.size *= 1.1;
+      this.miss = false;
+      return true;
+    }
+    return false;
+  }
+}
+
+// ---------- p5 lifecycle ----------
+
+function loadHighScores() {
+  const savedMax = localStorage.getItem('germRoyaleMaxSize');
+  const savedSpt = localStorage.getItem('germRoyaleSPT');
+  const savedKills = localStorage.getItem('germRoyaleMaxKills');
+  const savedTotalSpecks = localStorage.getItem('germRoyaleTotalSpecksEaten');
+  maxSizeData = savedMax ? parseFloat(savedMax) : 1;
+  sptData = savedSpt ? parseFloat(savedSpt) : 0;
+  maxKillsData = savedKills ? parseInt(savedKills) : 0;
+  totalSpecksEatenData = savedTotalSpecks ? parseInt(savedTotalSpecks) : 0;
+}
+
+function setup() {
+  createCanvas(windowWidth, windowHeight);
+
+  amo = new Amoeba(50);
+  dish = new Petri(WORLD_WIDTH, WORLD_HEIGHT);
+
+  loadHighScores();
+
+  for (let i = 0; i < numSpecks; i++) specks.push(new Speck());
+  for (let i = 0; i < numGerms; i++) germs.push(new Germ(0));
+  for (let g of germs) {
+    g.active = true;
+    g.col = color(255, 0, 0);
+  }
+}
+
+function windowResized() {
+  resizeCanvas(windowWidth, windowHeight);
+}
+
+function loadScreen(maxSize, shotsData, killsData, totalSpecksData) {
+  fill(0);
+  textSize(40);
+  text("Germ Royale", 50, 100);
+
+  textSize(25);
+  text("High Scores:", 50, 150);
+
+  textSize(20);
+  text("Max Size: " + maxSize.toFixed(3), 50, 175);
+  text("Shots per Second: " + shotsData.toFixed(3), 50, 200);
+  text("Most Kills: " + killsData, 50, 225);
+  text("All-Time Specks Eaten: " + totalSpecksData, 50, 250);
+
+  textSize(30);
+  text("PRESS SPACE BAR TO START", 50, 350);
+}
+
+function drawGameOverScreen() {
+  fill(0);
+  textSize(50);
+  fill(255, 0, 0);
+  text("GAME OVER", width / 2 - 150, height / 2 - 80);
+
+  fill(0);
+  textSize(30);
+  text("MAX Size " + finalStats.maxSize.toFixed(3), width / 2 - 150, height / 2 - 30);
+  textSize(35);
+  text("Kills: " + finalStats.kills, width / 2 - 150, height / 2 + 10);
+  textSize(30);
+  text("specks eaten: " + finalStats.specksEaten, width / 2 - 150, height / 2 + 50);
+
+  const btn = restartButtonBounds();
+  const hovering = mouseX > btn.x && mouseX < btn.x + btn.w &&
+                    mouseY > btn.y && mouseY < btn.y + btn.h;
+
+  stroke(0);
+  strokeWeight(3);
+  fill(hovering ? 220 : 255);
+  rect(btn.x, btn.y, btn.w, btn.h, 8);
+
+  noStroke();
+  fill(0);
+  textSize(24);
+  textAlign(CENTER, CENTER);
+  text("RESTART", btn.x + btn.w / 2, btn.y + btn.h / 2);
+  textAlign(LEFT, BASELINE);
+}
+
+function resetGame() {
+  ready = false;
+  gameOver = false;
+  shots = 0;
+  numSpecksEaten = 0;
+  specks = [];
+  germs = [];
+  germTimes = [];
+
+  amo = new Amoeba(50);
+  dish = new Petri(WORLD_WIDTH, WORLD_HEIGHT);
+
+  for (let i = 0; i < numSpecks; i++) specks.push(new Speck());
+  for (let i = 0; i < numGerms; i++) germs.push(new Germ(0));
+  for (let g of germs) {
+    g.active = true;
+    g.col = color(255, 0, 0);
+  }
+
+  // Refresh high scores in case this run set a new one
+  loadHighScores();
+}
+
+function draw() {
+  background(255);
+
+  if (gameOver) {
+    drawGameOverScreen();
+    return;
+  }
+
+  if (!ready) {
+    amo.display();
+    amo.move(mouseX, mouseY);
+    amo.shoot();
+    loadScreen(maxSizeData, sptData, maxKillsData, totalSpecksEatenData);
+    return;
+  }
+
+  const currentTime = millis();
+
+  dish.display();
+  dish.move();
+
+  if (amo.size > amo.maxSize) amo.maxSize = amo.size;
+
+  for (let i = specks.length - 1; i >= 0; i--) {
+    const spec = specks[i];
+    spec.display();
+    spec.move();
+    if (amo.eatSpeck(spec)) {
+      specks.splice(i, 1);
+      numSpecksEaten++;
+    }
+  }
+
+  amo.shoot();
+
+  for (let i = germs.length - 1; i >= 0; i--) {
+    const germ = germs[i];
+    germ.display();
+    germ.move();
+    germ.activate(currentTime);
+
+    if (germ.active) amo.germCollide(germ);
+
+    if (amo.germHit(germ)) {
+      shots++;
+      fill(255, 0, 0);
+      rect(0, 0, 2000, 2000);
+      germs.splice(i, 1);
+      germTimes.push(currentTime);
+    }
+  }
+
+  amo.display();
+  amo.move(mouseX, mouseY);
+
+  // HUD
+  textSize(20);
+  fill(0);
+  text("Size: " + amo.size.toFixed(3), 50, 50);
+  text("Shots: " + shots, 250, 50);
+  text("Timer: " + Math.floor(currentTime / 1000), 50, 25);
+
+  if (specks.length < numSpecks) specks.push(new Speck());
+
+  // germ respawn
+  if (germs.length < numGerms) {
+    for (let i = germTimes.length - 1; i >= 0; i--) {
+      if (germTimes[i] + 5000 < currentTime) {
+        germTimes.splice(i, 1);
+        germs.push(new Germ(currentTime));
+      }
+    }
+  }
+
+  // game over
+  if (amo.size < 0.5) {
+    if (amo.maxSize > maxSizeData) {
+      localStorage.setItem('germRoyaleMaxSize', amo.maxSize);
+    }
+
+    if (shots > maxKillsData) {
+      localStorage.setItem('germRoyaleMaxKills', shots);
+    }
+
+    totalSpecksEatenData += numSpecksEaten;
+    localStorage.setItem('germRoyaleTotalSpecksEaten', totalSpecksEatenData);
+
+    const seconds = Math.floor(currentTime / 1000) || 1;
+    const spt = shots / seconds;
+    if (spt > sptData) {
+      localStorage.setItem('germRoyaleSPT', spt);
+    }
+
+    finalStats = {
+      maxSize: amo.maxSize,
+      kills: shots,
+      specksEaten: numSpecksEaten
+    };
+    gameOver = true;
+  }
+}
+
+function keyPressed() {
+  if (key === 'w' || key === 'W') dish.movingDown = true;
+  if (key === 's' || key === 'S') dish.movingUp = true;
+  if (key === 'd' || key === 'D') dish.movingRight = true;
+  if (key === 'a' || key === 'A') dish.movingLeft = true;
+  if (key === ' ') ready = true;
+}
+
+function keyReleased() {
+  if (key === 'w' || key === 'W') dish.movingDown = false;
+  if (key === 's' || key === 'S') dish.movingUp = false;
+  if (key === 'd' || key === 'D') dish.movingRight = false;
+  if (key === 'a' || key === 'A') dish.movingLeft = false;
+}
+
+function mouseClicked() {
+  if (gameOver) {
+    const btn = restartButtonBounds();
+    if (mouseX > btn.x && mouseX < btn.x + btn.w &&
+        mouseY > btn.y && mouseY < btn.y + btn.h) {
+      resetGame();
+    }
+    return;
+  }
+  amo.aim(mouseX, mouseY);
+}
+
+</script>
+</body>
+</html>
